@@ -114,6 +114,15 @@ try {
   assert.notEqual(api.status, 401, 'dsh /api accepts the cookie');
   assert.equal((await get('/api/download.file')).status, 401);
 
+  // The session is an owner principal. dsh's open-in-app routes (exact, GET,
+  // shipped in dsh's web composition) answer 403 to any non-owner Peer; a
+  // missing route would answer 404, so this fails loudly either way.
+  const owner = await get('/open-in-app/apps', { cookie: session });
+  const ownerBody = await owner.text();
+  assert.equal(owner.status, 200, `owner-gated route: ${ownerBody}`);
+  assert.ok(Array.isArray(JSON.parse(ownerBody).apps));
+  assert.equal((await get('/open-in-app/apps')).status, 401);
+
   // Logout drops it.
   const logout = await get('/auth/logout', { ...nav, cookie: session });
   assert.equal(logout.status, 303);

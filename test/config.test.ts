@@ -103,17 +103,22 @@ function fakeCtx(credentials: CredentialStore = fakeCredentials()) {
   const routes: string[] = [];
   const auths: (string | undefined)[] = [];
   const providers: AuthenticationProvider[] = [];
+  const peerOptions: unknown[] = [];
   const logger = silentLogger();
   const peer = { kind: 'owner-peer' };
   return {
     routes,
     auths,
     providers,
+    peerOptions,
     peer,
     logger,
     ctx: {
       connection: {
-        createPeer: () => peer,
+        createPeer(options: { principal: { kind: 'owner' } }) {
+          peerOptions.push(options);
+          return peer;
+        },
         authentication: {
           register(provider: AuthenticationProvider) {
             providers.push(provider);
@@ -146,7 +151,7 @@ const configured = () => ({
 });
 
 test('apply registers nothing when not configured, and says so', async () => {
-  const { ctx, routes, providers, logger } = fakeCtx();
+  const { ctx, routes, providers, peerOptions, logger } = fakeCtx();
   const saved = process.env.DSH_OIDC_ISSUER;
   delete process.env.DSH_OIDC_ISSUER;
   try {
@@ -156,14 +161,16 @@ test('apply registers nothing when not configured, and says so', async () => {
   }
   assert.deepEqual(routes, ['/auth/status']);
   assert.equal(providers.length, 0);
+  assert.equal(peerOptions.length, 0);
   assert.match(logger.lines.join('\n'), /oidc-login: not configured/u);
 });
 
 test('apply registers nothing and logs an error when the config is invalid', async () => {
-  const { ctx, routes, providers, logger } = fakeCtx();
+  const { ctx, routes, providers, peerOptions, logger } = fakeCtx();
   await apply(ctx, { ...configured(), allowedEmails: [] });
   assert.deepEqual(routes, ['/auth/status']);
   assert.equal(providers.length, 0);
+  assert.equal(peerOptions.length, 0);
   assert.match(logger.lines.join('\n'), /disabled, configuration is invalid: .*ALLOWED_EMAILS/u);
 });
 
@@ -196,6 +203,22 @@ test('the provider returns the owner Peer only for a valid session cookie', asyn
   assert.equal(provider.authenticate({ headers: { host: 'dsh.example', cookie } }), peer);
   assert.equal(provider.authenticate({ headers: { host: 'dsh.example' } }), undefined);
   assert.equal(provider.authenticate({ headers: { host: 'other.example', cookie } }), undefined);
+});
+
+test('the authentication provider answers with a Peer created as the owner principal', async () => {
+  // Downstream (e.g. owner-only panels) relies on `peer.principal.kind === 'owner'`.
+  const credentials = fakeCredentials();
+  const { ctx, providers, peer, peerOptions } = fakeCtx(credentials);
+  await apply(ctx, configured());
+  assert.deepEqual(peerOptions, [{ principal: { kind: 'owner' } }]);
+  const { BrowserSessions, loadSigningKey } = await import('../src/session.ts');
+  const sessions = new BrowserSessions(await loadSigningKey(credentials), {
+    publicUrl: 'https://dsh.example',
+    sessionDays: 30,
+    allowedEmails: new Set(['owner@example.com']),
+  });
+  const cookie = sessions.issue('owner@example.com').split(';')[0] ?? '';
+  assert.equal(providers[0]?.authenticate({ headers: { host: 'dsh.example', cookie } }), peer);
 });
 
 test('apply fails closed when the signing key record is corrupt', async () => {
